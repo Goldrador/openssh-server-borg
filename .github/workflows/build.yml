@@ -2,24 +2,124 @@ name: Build docker image
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * *'
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - BORG_REVISION
+      - .github/workflows/**
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-openssh-server-borg
+  cancel-in-progress: false
 
 jobs:
   docker:
+    # Only publish from the default branch, including manual runs.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
+    env:
+      BASE_IMAGE: ghcr.io/linuxserver/openssh-server
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Log in to GHCR
-        uses: docker/login-action@v2
+        uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve base image and version
+        id: base
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          digest=$(docker buildx imagetools inspect "$BASE_IMAGE:latest" \
+            --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo '::error::Invalid base image digest'
+            exit 1
+          }
+          ref="$BASE_IMAGE@$digest"
+          docker pull --platform linux/amd64 "$ref"
+          build_version=$(docker image inspect "$ref" \
+            --format '{{ index .Config.Labels "build_version" }}')
+          # LinuxServer label: Linuxserver.io version:- VERSION Build-date:- DATE
+          upstream=$(printf '%s\n' "$build_version" | \
+            sed -nE 's/^Linuxserver\.io version:- ([^ ]+) Build-date:- .+$/\1/p')
+          revision=$(tr -d '\r\n' < BORG_REVISION)
+          [[ "$revision" =~ ^[1-9][0-9]*$ ]] || {
+            echo '::error::BORG_REVISION must be a positive integer'
+            exit 1
+          }
+          version="$upstream-borg$revision"
+          [[ -n "$upstream" && "$version" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || {
+            echo '::error::Missing or invalid upstream version in build_version label'
+            exit 1
+          }
+          {
+            echo "image=$image"
+            echo "ref=$ref"
+            echo "digest=$digest"
+            echo "version=$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check whether a build is needed
+        id: check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IMAGE: ${{ steps.base.outputs.image }}
+          BASE_DIGEST: ${{ steps.base.outputs.digest }}
+          VERSION: ${{ steps.base.outputs.version }}
+        run: |
+          set -euo pipefail
+          needed=true
+          if [[ "$EVENT_NAME" == schedule ]]; then
+            # Inspect metadata only; an absent image triggers the first build.
+            if config=$(docker buildx imagetools inspect "$IMAGE:latest" \
+              --format '{{json .Image}}'); then
+              if jq -e --arg digest "$BASE_DIGEST" --arg version "$VERSION" '
+                (.["linux/amd64"] // .) | .config.Labels as $labels |
+                $labels["org.opencontainers.image.base.digest"] == $digest and
+                $labels["org.opencontainers.image.version"] == $version
+              ' <<< "$config" > /dev/null; then
+                needed=false
+              fi
+            else
+              echo '::warning::Published image could not be inspected; attempting a build'
+            fi
+          fi
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
       - name: Build and push
+        if: steps.check.outputs.needed == 'true'
         uses: docker/build-push-action@v6.16.0
         with:
           context: .
+          platforms: linux/amd64
           push: true
-          tags: ghcr.io/goldrador/openssh-server-borg:latest
+          pull: true
+          build-args: |
+            BASE_IMAGE=${{ steps.base.outputs.ref }}
+          tags: |
+            ${{ steps.base.outputs.image }}:latest
+            ${{ steps.base.outputs.image }}:${{ steps.base.outputs.version }}
+          labels: |
+            org.opencontainers.image.version=${{ steps.base.outputs.version }}
+            org.opencontainers.image.base.name=${{ steps.base.outputs.ref }}
+            org.opencontainers.image.base.digest=${{ steps.base.outputs.digest }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}

@@ -1,4 +1,4 @@
-FROM ghcr.io/linuxserver/openssh-server
+ARG BASE_IMAGE=ghcr.io/linuxserver/openssh-server:latest
+FROM ${BASE_IMAGE}
 
-RUN apk update && \
-    apk add --no-cache borgbackup
+RUN apk add --no-cache borgbackup
