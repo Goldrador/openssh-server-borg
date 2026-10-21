@@ -87,20 +87,18 @@ jobs:
         run: |
           set -euo pipefail
           needed=true
-          if [[ "$EVENT_NAME" == schedule ]]; then
-            # Inspect metadata only; an absent image triggers the first build.
-            if config=$(docker buildx imagetools inspect "$IMAGE:latest" \
-              --format '{{json .Image}}'); then
-              if jq -e --arg digest "$BASE_DIGEST" --arg version "$VERSION" '
-                (.["linux/amd64"] // .) | .config.Labels as $labels |
-                $labels["org.opencontainers.image.base.digest"] == $digest and
-                $labels["org.opencontainers.image.version"] == $version
-              ' <<< "$config" > /dev/null; then
-                needed=false
-              fi
-            else
-              echo '::warning::Published image could not be inspected; attempting a build'
+          # Inspect metadata only; an absent image triggers the first build.
+          if config=$(docker buildx imagetools inspect "$IMAGE:latest" \
+            --format '{{json .Image}}'); then
+            if jq -e --arg digest "$BASE_DIGEST" --arg version "$VERSION" '
+              (.["linux/amd64"] // .) | .config.Labels as $labels |
+              $labels["org.opencontainers.image.base.digest"] == $digest and
+              $labels["org.opencontainers.image.version"] == $version
+            ' <<< "$config" > /dev/null; then
+              needed=false
             fi
+          else
+            echo '::warning::Published image could not be inspected; attempting a build'
           fi
           echo "needed=$needed" >> "$GITHUB_OUTPUT"
 
