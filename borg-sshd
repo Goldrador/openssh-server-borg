@@ -1,0 +1,29 @@
+#!/bin/bash
+set -eu
+
+case "${BORG_ONLY-false}" in
+    false) exec /usr/sbin/sshd.pam "$@" ;;
+    true) ;;
+    *) echo "BORG_ONLY must be true or false" >&2; exit 1 ;;
+esac
+
+# ForceCommand is evaluated by the login shell. Accept only a literal path
+# with no shell metacharacters, traversal, symlinks or missing directories.
+path=${BORG_RESTRICT_PATH-/backup}
+if [[ ! $path =~ ^/backup(/[a-zA-Z0-9_.-]+)*$ || ! -d $path ||
+      $(realpath "$path") != "$path" ]]; then
+    echo "BORG_RESTRICT_PATH must be /backup or an existing canonical subdirectory" >&2
+    exit 1
+fi
+
+exec /usr/sbin/sshd.pam \
+    -o "ForceCommand=/usr/bin/borg serve --restrict-to-path $path" \
+    -o AuthenticationMethods=publickey \
+    -o PasswordAuthentication=no \
+    -o KbdInteractiveAuthentication=no \
+    -o DisableForwarding=yes \
+    -o PermitTunnel=no \
+    -o PermitTTY=no \
+    -o PermitUserRC=no \
+    -o PermitUserEnvironment=no \
+    "$@"
