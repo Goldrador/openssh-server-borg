@@ -4,6 +4,42 @@ OpenSSH Server with integrated BorgBackup, based on
 [`linuxserver/openssh-server`](https://github.com/linuxserver/docker-openssh-server).
 The published image supports `linux/amd64`.
 
+## Optional Borg-only mode
+
+Set these variables on a dedicated backup container and mount your repository
+directory read-write at `/backup`:
+
+```yaml
+environment:
+  BORG_ONLY: "true"
+  BORG_RESTRICT_PATH: /backup
+  SUDO_ACCESS: "false"
+```
+
+With `BORG_ONLY` unset or `false`, the original SSH service runs unchanged.
+With `true`, all authorized keys use public-key authentication and run
+`borg serve --restrict-to-path`. Shell commands, SFTP, PTYs, user SSH startup
+scripts and forwarding are disabled. Clients can still restore, prune and
+compact. Every authorized key has the same access to all repositories under
+the selected directory. Use a dedicated container for each trust boundary.
+
+`BORG_RESTRICT_PATH` defaults to `/backup`. Subdirectories must already exist
+and use only letters, digits, underscores, dots and hyphens in each component.
+Invalid mode values, missing directories, symlinks and traversal prevent the
+SSH service from starting. Keep paths stable across upgrades.
+
+LinuxServer still initializes the user, host keys and authorized keys. Keep
+`/config` writable and protect it from untrusted changes. Restrictions are
+passed to sshd at startup and never written into the persisted sshd_config.
+Check existing custom SSH settings and keys before switching modes. Disabling
+Borg-only mode restores normal SSH access for those keys. Network policy
+remains a separate deployment concern.
+
+After building locally, run `bash tests/borg-only.sh openssh-server-borg`
+to test the opt-in mode and compare the default sshd configuration with
+upstream. The test uses disposable keys and storage in a container with
+only loopback networking.
+
 ## Image tags
 
 - `ghcr.io/goldrador/openssh-server-borg:latest`
